@@ -4,4 +4,4 @@ __pycache__/
 .ipynb_checkpoints/
 *.pyc
 .vscode/
-models/*.joblib
+model_data.pkl
