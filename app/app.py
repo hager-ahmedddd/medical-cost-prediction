@@ -48,6 +48,15 @@ st.markdown(
     .result .label {color: #6b5b4b; font-size: .95rem;}
     .result .amount {color: #2b2118; font-size: 2.8rem; font-weight: 700; line-height: 1.1;}
     .result .sub {color: #6b5b4b; font-size: .95rem; margin-top: .3rem;}
+    .stTabs [data-baseweb="tab-list"] {gap: 8px; border-bottom: none; flex-wrap: wrap;}
+    .stTabs button[role="tab"] {background: #fdebd2; border: 1px solid #f3d0a4;
+        border-radius: 999px; padding: .45rem 1.1rem;}
+    .stTabs button[role="tab"] p {margin: 0; color: #2b2118;}
+    .stTabs button[role="tab"][aria-selected="true"] {background: #e8590c; border-color: #e8590c;}
+    .stTabs button[role="tab"][aria-selected="true"] p {color: #ffffff; font-weight: 600;}
+    .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {display: none;}
+    .profile {background: #ffffff; border: 1px dashed #e8590c; border-radius: 10px;
+              padding: .55rem .9rem; color: #2b2118; margin-bottom: .8rem;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -224,6 +233,14 @@ except ValueError as e:
     st.error(f"Invalid input: {e}")
     st.stop()
 
+st.markdown(
+    f'<div class="profile">Showing results for: <b>{age}</b> years · <b>{sex}</b> · '
+    f'BMI <b>{bmi:.1f}</b> ({bmi_category(bmi)}) · <b>{children}</b> children · '
+    f'<b>{"smoker" if is_smoker else "non-smoker"}</b> · <b>{region}</b>. '
+    "Change them in the sidebar and every tab updates.</div>",
+    unsafe_allow_html=True,
+)
+
 tab_est, tab_why, tab_if, tab_data, tab_model = st.tabs(
     ["💰 My estimate", "🔍 Why this price", "🔮 What if", "📊 Data stories", "⚙️ Under the hood"]
 )
@@ -361,54 +378,99 @@ with tab_if:
 
 # ------------------------------------------------------------ 4. data stories
 with tab_data:
-    st.subheader("What the data says")
+    st.subheader("What the data says, with you on the map")
     if df is None:
         st.info(info)
     else:
         st.caption(f"Based on {len(df):,} people (duplicates removed). Source: {info}")
+        my_group = "smokers" if is_smoker else "non-smokers"
+        obese = bmi >= 30
         med = df.groupby("smoker")["charges"].median()
+
         st.markdown("#### 1. Smoking is the biggest divider")
         fig, ax = plt.subplots(figsize=(7, 3.6))
-        groups = [df.loc[df["smoker"] == s, "charges"] for s in ["no", "yes"]]
+        groups = [df.loc[df["smoker"] == s_, "charges"] for s_ in ["no", "yes"]]
         bp = ax.boxplot(groups, patch_artist=True)
         for patch, color in zip(bp["boxes"], [BLUE, ORANGE]):
             patch.set_facecolor(color)
-            patch.set_alpha(0.6)
+            patch.set_alpha(0.35)
+        mine = bp["boxes"][1 if is_smoker else 0]
+        mine.set_alpha(0.95)
+        mine.set_linewidth(2.5)
+        mine.set_edgecolor("#2b2118")
+        ax.axhline(estimate, color=RED, linestyle="--", label=f"Your estimate (${estimate:,.0f})")
         ax.set_xticks([1, 2])
         ax.set_xticklabels(["non-smokers", "smokers"])
         ax.set_ylabel("Yearly charges")
+        ax.legend()
         show_fig(fig)
-        if {"no", "yes"} <= set(med.index):
-            st.caption(f"Median charges: ${med['no']:,.0f} for non-smokers versus "
-                       f"${med['yes']:,.0f} for smokers.")
+        key = "yes" if is_smoker else "no"
+        if key in med.index:
+            st.caption(f"You are in the **{my_group}** group (outlined box). "
+                       f"Their median charge is ${med[key]:,.0f}.")
 
         st.markdown("#### 2. Weight matters mostly for smokers")
         tmp = df.assign(obese=df["bmi"] >= 30)
         means = tmp.groupby(["smoker", "obese"])["charges"].mean()
-        names = [f"{'smoker' if s == 'yes' else 'non-smoker'}, BMI {'30+' if o else '<30'}"
-                 for s, o in means.index]
+        names, mine_idx = [], None
+        for i, (s_, o_) in enumerate(means.index):
+            me = (s_ == person["smoker"]) and (bool(o_) == obese)
+            if me:
+                mine_idx = i
+            names.append(f"{'smoker' if s_ == 'yes' else 'non-smoker'}, "
+                         f"BMI {'30+' if o_ else '<30'}" + (" (you)" if me else ""))
         fig, ax = plt.subplots(figsize=(7, 3.6))
-        ax.bar(names, means.values, color=[BLUE if "non" in n else ORANGE for n in names])
+        bars = ax.bar(names, means.values,
+                      color=[BLUE if s_ == "no" else ORANGE for s_, _ in means.index],
+                      alpha=0.35)
+        if mine_idx is not None:
+            bars[mine_idx].set_alpha(1)
+            bars[mine_idx].set_edgecolor("#2b2118")
+            bars[mine_idx].set_linewidth(2.5)
         for i, v in enumerate(means.values):
             ax.text(i, v, f"${v:,.0f}", ha="center", va="bottom")
         ax.set_ylabel("Mean charges")
         plt.setp(ax.get_xticklabels(), rotation=15, ha="right")
         show_fig(fig)
-        st.caption("This is why the model has a special smoker-and-obese feature.")
+        if mine_idx is not None:
+            st.caption(f"Your group's average is ${means.values[mine_idx]:,.0f}; "
+                       f"your own estimate is ${estimate:,.0f}.")
 
         st.markdown("#### 3. Costs rise with age")
         fig, ax = plt.subplots(figsize=(7, 3.8))
-        for s, color in [("no", BLUE), ("yes", ORANGE)]:
-            part = df[df["smoker"] == s]
-            ax.scatter(part["age"], part["charges"], s=12, alpha=0.55, color=color,
-                       label="smoker" if s == "yes" else "non-smoker")
+        for s_, color in [("no", BLUE), ("yes", ORANGE)]:
+            part = df[df["smoker"] == s_]
+            near = part["age"].between(age - 5, age + 5) & (s_ == person["smoker"])
+            ax.scatter(part.loc[~near, "age"], part.loc[~near, "charges"], s=10,
+                       alpha=0.25, color=color)
+            ax.scatter(part.loc[near, "age"], part.loc[near, "charges"], s=24, alpha=0.9,
+                       color=color, edgecolors="#2b2118", linewidths=0.5,
+                       label="people like you" if len(part.loc[near]) else None)
+        ax.axvline(age, color=GREY, linestyle="--")
+        ax.scatter([age], [estimate], marker="*", s=260, color=RED, zorder=5,
+                   label="You (estimate)")
         ax.set_xlabel("Age")
         ax.set_ylabel("Yearly charges")
         ax.legend()
         show_fig(fig)
+        st.caption("Outlined dots are people with your smoking status within 5 years of your age.")
 
 # ------------------------------------------------------------ 5. under the hood
 with tab_model:
+    st.subheader("Your profile as the model sees it")
+    st.caption("The model only understands numbers. Your inputs are turned into these "
+               "values before every prediction.")
+    feats = build_features(pd.DataFrame([person]))
+    v1, v2 = st.columns(2)
+    with v1:
+        st.write("**Built from your inputs**")
+        st.dataframe(pd.DataFrame({
+            "feature": ["bmi_obese", "smoker_obese", "age_sq"],
+            "value": [int(bmi >= 30), int(is_smoker and bmi >= 30), age ** 2]}))
+    with v2:
+        st.write("**Final model input (scaled / encoded)**")
+        st.dataframe(feats.T.rename(columns={0: "value"}).round(3))
+
     st.subheader("How the model was built")
     st.markdown(
         """
